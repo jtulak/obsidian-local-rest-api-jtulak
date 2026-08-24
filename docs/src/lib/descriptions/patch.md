@@ -6,7 +6,7 @@ Edit a document with a single structured instruction — an **operation** applie
 
 - **operation** — `replace`, `prepend`, `append`, or `delete`.
 - **scope** (optional, default `content`):
-  - `content` — the node's body. For a heading, that's its whole subtree *below* the heading line.
+  - `content` — the node's body. For a heading, that's its whole subtree *below* the heading line. Because of that, a `replace`/`delete` on a heading with child sections (or on the document root) is rejected with `409` unless you pass `allowSubtreeReplacement: true` — see [The subtree-replacement guard](#the-subtree-replacement-guard).
   - `marker` — the label only: a heading line, a block `^id`, or a frontmatter key. `replace` renames it.
   - `markerAndContent` — the marker *and* the body together: for a heading, its heading line plus everything beneath it. Unlike `content`, the heading line is inside the edited span, so a `replace` here rewrites the heading itself. `prepend`/`append` insert a *sibling* before/after it.
   - `parent` — a heading's place in the tree. Valid only with `replace`, and carries a `destination` (a **move**).
@@ -90,6 +90,29 @@ To append the content "Hello" below "Subsubheading 1:1:1" under "Heading 1":
 `prepend` and `replace` work the same way, with different results. Because `target` is an array, a heading whose text contains `::` needs no escaping.
 
 > **Note:** the heading line itself is not part of the `content` scope. When you `replace` a heading's content, supply only the body — do not include the heading line, or it will be duplicated. To rename the heading, see below.
+
+## The subtree-replacement guard
+
+Because `content` scope covers a heading's whole subtree, a `replace` or `delete` aimed at a heading that *has* child headings would silently remove every one of them — easy to do by accident when you only meant to rewrite the introduction. The API therefore rejects such an operation with `409 SubtreeReplacementRequiresOptIn` (`errorCode` `40930`) unless you explicitly opt in:
+
+```json
+{
+  "targetType": "heading",
+  "target": ["Parent"],
+  "operation": "replace",
+  "scope": "content",
+  "content": "Updated introduction.",
+  "allowSubtreeReplacement": true
+}
+```
+
+The 409 response names the affected child headings, and the file is left untouched. The guard applies to `replace` and `delete`, on any heading with descendants and on the document root (`"target": null`). There are two ways around it, depending on intent:
+
+- **Edit only the direct prose** — add `within` to address a single body block; the child sections are untouched:
+  `{ "targetType": "heading", "target": ["Parent"], "within": 0, "operation": "replace", "content": "Updated introduction." }`
+- **Replace the whole subtree on purpose** — pass `"allowSubtreeReplacement": true`, or use `scope: "markerAndContent"`, which names the whole subtree explicitly and is never blocked.
+
+`append`/`prepend`, `within` edits, and leaf headings are never blocked.
 
 ## Renaming a heading
 
@@ -227,7 +250,7 @@ The target can ride in either of two places (never both — that's a `422`):
 - **URL path elements**, exactly as GET/PUT/POST use them: `PATCH /vault/note.md/heading/A/B`. No version header needed.
 - **`Target-Type` / `Target` headers**, together with an explicit `Markdown-Patch-Version: 2`. The `Target` encoding is type-dependent, mirroring the instruction's `target` field: a heading Target is **JSON, percent-encoded** — `["A","B"]` sent as `%5B%22A%22%2C%22B%22%5D`, or `null` for the document root — while block and frontmatter Targets are the plain id/key (percent-encoded if non-ASCII). Because `Target` headers on a PATCH are ambiguous with the deprecated 1.x format, omitting the version header fails loudly with `400 PatchHeaderTargetingRequiresExplicitVersion` rather than guessing.
 
-The remaining fields map to headers: `Operation` (required), `Target-Scope` (all four scopes, including `parent`), `Within` (the instruction's `within` index as a plain integer, e.g. `-1` — splice into one of the section's body blocks instead of adding a new one), `Create-Target-If-Missing`, `Reject-If-Content-Preexists`, `If-Match` (a precondition on the file, as on every write: the document-map `version` token, bare or ETag-quoted), and `Destination` (a move's destination object as percent-encoded JSON). The 1.x-only `Target-Delimiter` and `Trim-Target-Whitespace` headers are rejected.
+The remaining fields map to headers: `Operation` (required), `Target-Scope` (all four scopes, including `parent`), `Within` (the instruction's `within` index as a plain integer, e.g. `-1` — splice into one of the section's body blocks instead of adding a new one), `Create-Target-If-Missing`, `Reject-If-Content-Preexists`, `Allow-Subtree-Replacement` (the subtree-replacement guard's opt-in, `true` to allow a content-scope `replace`/`delete` to remove descendant headings — see [The subtree-replacement guard](#the-subtree-replacement-guard)), `If-Match` (a precondition on the file, as on every write: the document-map `version` token, bare or ETag-quoted), and `Destination` (a move's destination object as percent-encoded JSON). The 1.x-only `Target-Delimiter` and `Trim-Target-Whitespace` headers are rejected.
 
 The body is the payload carrier, chosen by its content type:
 

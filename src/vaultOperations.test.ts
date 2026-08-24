@@ -1400,3 +1400,151 @@ describe("bulk reads skip a .md-named symlink into the configuration directory",
     expect(readlink.mock.calls.length).toBe(afterFirst);
   });
 });
+
+
+describe("destructive subtree-replacement guard", () => {
+  // The discussion #333 reproduction: a parent heading with two child sections.
+  const NESTED = [
+    "# Parent",
+    "",
+    "Original introduction.",
+    "",
+    "## Child A",
+    "",
+    "Keep this content.",
+    "",
+    "## Child B",
+    "",
+    "Keep this content too.",
+    "",
+  ].join("\n");
+
+  test("rejects a content-scope replace on a heading with descendants", async () => {
+    const { app, ops } = setup(NESTED);
+    await expect(
+      ops.patchFileSectionMdp2(MD_PATH, {
+        targetType: "heading",
+        target: ["Parent"],
+        operation: "replace",
+        scope: "content",
+        content: "Updated introduction.",
+      } as never),
+    ).rejects.toThrow(/Child A.*Child B/);
+    expect(app.vault._modify).toBeUndefined();
+  });
+
+  test("rejects a content-scope delete on a heading with descendants", async () => {
+    const { app, ops } = setup(NESTED);
+    await expect(
+      ops.patchFileSectionMdp2(MD_PATH, {
+        targetType: "heading",
+        target: ["Parent"],
+        operation: "delete",
+      } as never),
+    ).rejects.toThrow(/allowSubtreeReplacement/);
+    expect(app.vault._modify).toBeUndefined();
+  });
+
+  test("rejects a content-scope replace on the document root with descendants", async () => {
+    const { app, ops } = setup(NESTED);
+    await expect(
+      ops.patchFileSectionMdp2(MD_PATH, {
+        targetType: "heading",
+        target: null,
+        operation: "replace",
+        content: "Replacement",
+      } as never),
+    ).rejects.toThrow(/document root/);
+    expect(app.vault._modify).toBeUndefined();
+  });
+
+  test("an omitted scope is treated as content and still guarded", async () => {
+    const { app, ops } = setup(NESTED);
+    await expect(
+      ops.patchFileSectionMdp2(MD_PATH, {
+        targetType: "heading",
+        target: ["Parent"],
+        operation: "replace",
+        content: "Updated introduction.",
+      } as never),
+    ).rejects.toThrow(/Child A/);
+    expect(app.vault._modify).toBeUndefined();
+  });
+
+  test("allowSubtreeReplacement: true opts in and removes the descendants", async () => {
+    const { app, ops } = setup(NESTED);
+    await ops.patchFileSectionMdp2(MD_PATH, {
+      targetType: "heading",
+      target: ["Parent"],
+      operation: "replace",
+      scope: "content",
+      content: "Updated introduction.",
+      allowSubtreeReplacement: true,
+    } as never);
+    expect(app.vault._modify?.[1]).toContain("Updated introduction.");
+    expect(app.vault._modify?.[1]).not.toContain("Child A");
+    expect(app.vault._modify?.[1]).not.toContain("Child B");
+  });
+
+  test("within addresses a single body block and bypasses the guard", async () => {
+    const { app, ops } = setup(NESTED);
+    await ops.patchFileSectionMdp2(MD_PATH, {
+      targetType: "heading",
+      target: ["Parent"],
+      within: 0,
+      operation: "replace",
+      content: "Updated introduction.",
+    } as never);
+    expect(app.vault._modify?.[1]).toContain("Updated introduction.");
+    expect(app.vault._modify?.[1]).toContain("## Child A");
+    expect(app.vault._modify?.[1]).toContain("## Child B");
+  });
+
+  test("leaf headings are not guarded", async () => {
+    const { app, ops } = setup(NESTED);
+    await ops.patchFileSectionMdp2(MD_PATH, {
+      targetType: "heading",
+      target: ["Parent", "Child A"],
+      operation: "replace",
+      scope: "content",
+      content: "Changed.",
+    } as never);
+    expect(app.vault._modify?.[1]).toContain("Changed.");
+    expect(app.vault._modify?.[1]).toContain("## Child B");
+  });
+
+  test("prepend and append content on a heading with descendants are not guarded", async () => {
+    const { app: prependApp, ops: prependOps } = setup(NESTED);
+    await prependOps.patchFileSectionMdp2(MD_PATH, {
+      targetType: "heading",
+      target: ["Parent"],
+      operation: "prepend",
+      content: "NEW HEAD",
+    } as never);
+    expect(prependApp.vault._modify?.[1]).toContain("NEW HEAD");
+    expect(prependApp.vault._modify?.[1]).toContain("## Child A");
+
+    const { app: appendApp, ops: appendOps } = setup(NESTED);
+    await appendOps.patchFileSectionMdp2(MD_PATH, {
+      targetType: "heading",
+      target: ["Parent"],
+      operation: "append",
+      content: "NEW TAIL",
+    } as never);
+    expect(appendApp.vault._modify?.[1]).toContain("NEW TAIL");
+    expect(appendApp.vault._modify?.[1]).toContain("## Child B");
+  });
+
+  test("a missing target without createTargetIfMissing is not a guard error", async () => {
+    const { app, ops } = setup(NESTED);
+    await expect(
+      ops.patchFileSectionMdp2(MD_PATH, {
+        targetType: "heading",
+        target: ["NoSuchHeading"],
+        operation: "replace",
+        content: "x",
+      } as never),
+    ).rejects.toThrow();
+    expect(app.vault._modify).toBeUndefined();
+  });
+});

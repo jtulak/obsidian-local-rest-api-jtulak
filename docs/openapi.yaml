@@ -115,6 +115,9 @@ components:
       additionalProperties: false
       description: "A single edit expressed as one operation applied to a scope of a target node. The payload rides in exactly one of `content`, `value`, or `destination`, chosen by what it is. Not every operation×scope×targetType combination is valid; invalid ones are rejected."
       properties:
+        allowSubtreeReplacement:
+          description: "Opt in to a content-scope replace/delete on a heading (or the document root) that has descendant headings. Without it such an operation is rejected with 409, because the whole subtree would be removed. Use 'within' to address a single body block instead."
+          type: "boolean"
         content:
           description: "String payload: a heading/block body or label, a new block id for a block `marker` rename (letters, numbers, hyphens, and underscores only), or a new frontmatter key name for a frontmatter `marker` rename. Heading levels are relative to the edited span (a leading `#` becomes a direct child). For heading writes, whitespace is library-owned: leading/trailing blank lines here are ignored, and the engine supplies the blank line that keeps inserted content a separate block — never add newlines to control spacing. (Block-target `content` is the exception: it is spliced literally for inline edits.) A heading `marker` rename may not contain a line break. Provide exactly one of `content`, `value`, or `destination`."
           type: "string"
@@ -477,7 +480,7 @@ paths:
         
         If a document has a duplicate sibling heading (the same text repeated under the same parent) or a duplicate block reference ID, only the first occurrence is addressable by its plain text/id. Each later occurrence gets its own address with a non-printable marker suffix appended by the server — fetch the document map (`Accept: application/vnd.olrapi.document-map+json`) and copy that occurrence's key verbatim; don't try to type or reconstruct the marker yourself.
         
-        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
+        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. A `PUT` replace on a heading that has child sections (or on the document root) is rejected with `409` unless you send `Allow-Subtree-Replacement: true` — a content-scope write covers the whole subtree, and the guard keeps an accidental replace from deleting every child section. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
         
         On `PUT` and `POST`, the `Content-Type` of your request body selects how the payload is interpreted, and not every target accepts both:
         
@@ -658,7 +661,7 @@ paths:
         
         - **operation** — `replace`, `prepend`, `append`, or `delete`.
         - **scope** (optional, default `content`):
-          - `content` — the node's body. For a heading, that's its whole subtree *below* the heading line.
+          - `content` — the node's body. For a heading, that's its whole subtree *below* the heading line. Because of that, a `replace`/`delete` on a heading with child sections (or on the document root) is rejected with `409` unless you pass `allowSubtreeReplacement: true` — see [The subtree-replacement guard](#the-subtree-replacement-guard).
           - `marker` — the label only: a heading line, a block `^id`, or a frontmatter key. `replace` renames it.
           - `markerAndContent` — the marker *and* the body together: for a heading, its heading line plus everything beneath it. Unlike `content`, the heading line is inside the edited span, so a `replace` here rewrites the heading itself. `prepend`/`append` insert a *sibling* before/after it.
           - `parent` — a heading's place in the tree. Valid only with `replace`, and carries a `destination` (a **move**).
@@ -742,6 +745,29 @@ paths:
         `prepend` and `replace` work the same way, with different results. Because `target` is an array, a heading whose text contains `::` needs no escaping.
         
         > **Note:** the heading line itself is not part of the `content` scope. When you `replace` a heading's content, supply only the body — do not include the heading line, or it will be duplicated. To rename the heading, see below.
+        
+        ## The subtree-replacement guard
+        
+        Because `content` scope covers a heading's whole subtree, a `replace` or `delete` aimed at a heading that *has* child headings would silently remove every one of them — easy to do by accident when you only meant to rewrite the introduction. The API therefore rejects such an operation with `409 SubtreeReplacementRequiresOptIn` (`errorCode` `40930`) unless you explicitly opt in:
+        
+        ```json
+        {
+          "targetType": "heading",
+          "target": ["Parent"],
+          "operation": "replace",
+          "scope": "content",
+          "content": "Updated introduction.",
+          "allowSubtreeReplacement": true
+        }
+        ```
+        
+        The 409 response names the affected child headings, and the file is left untouched. The guard applies to `replace` and `delete`, on any heading with descendants and on the document root (`"target": null`). There are two ways around it, depending on intent:
+        
+        - **Edit only the direct prose** — add `within` to address a single body block; the child sections are untouched:
+          `{ "targetType": "heading", "target": ["Parent"], "within": 0, "operation": "replace", "content": "Updated introduction." }`
+        - **Replace the whole subtree on purpose** — pass `"allowSubtreeReplacement": true`, or use `scope: "markerAndContent"`, which names the whole subtree explicitly and is never blocked.
+        
+        `append`/`prepend`, `within` edits, and leaf headings are never blocked.
         
         ## Renaming a heading
         
@@ -879,7 +905,7 @@ paths:
         - **URL path elements**, exactly as GET/PUT/POST use them: `PATCH /vault/note.md/heading/A/B`. No version header needed.
         - **`Target-Type` / `Target` headers**, together with an explicit `Markdown-Patch-Version: 2`. The `Target` encoding is type-dependent, mirroring the instruction's `target` field: a heading Target is **JSON, percent-encoded** — `["A","B"]` sent as `%5B%22A%22%2C%22B%22%5D`, or `null` for the document root — while block and frontmatter Targets are the plain id/key (percent-encoded if non-ASCII). Because `Target` headers on a PATCH are ambiguous with the deprecated 1.x format, omitting the version header fails loudly with `400 PatchHeaderTargetingRequiresExplicitVersion` rather than guessing.
         
-        The remaining fields map to headers: `Operation` (required), `Target-Scope` (all four scopes, including `parent`), `Within` (the instruction's `within` index as a plain integer, e.g. `-1` — splice into one of the section's body blocks instead of adding a new one), `Create-Target-If-Missing`, `Reject-If-Content-Preexists`, `If-Match` (a precondition on the file, as on every write: the document-map `version` token, bare or ETag-quoted), and `Destination` (a move's destination object as percent-encoded JSON). The 1.x-only `Target-Delimiter` and `Trim-Target-Whitespace` headers are rejected.
+        The remaining fields map to headers: `Operation` (required), `Target-Scope` (all four scopes, including `parent`), `Within` (the instruction's `within` index as a plain integer, e.g. `-1` — splice into one of the section's body blocks instead of adding a new one), `Create-Target-If-Missing`, `Reject-If-Content-Preexists`, `Allow-Subtree-Replacement` (the subtree-replacement guard's opt-in, `true` to allow a content-scope `replace`/`delete` to remove descendant headings — see [The subtree-replacement guard](#the-subtree-replacement-guard)), `If-Match` (a precondition on the file, as on every write: the document-map `version` token, bare or ETag-quoted), and `Destination` (a move's destination object as percent-encoded JSON). The 1.x-only `Target-Delimiter` and `Trim-Target-Whitespace` headers are rejected.
         
         The body is the payload carrier, chosen by its content type:
         
@@ -1267,7 +1293,7 @@ paths:
         
         If a document has a duplicate sibling heading (the same text repeated under the same parent) or a duplicate block reference ID, only the first occurrence is addressable by its plain text/id. Each later occurrence gets its own address with a non-printable marker suffix appended by the server — fetch the document map (`Accept: application/vnd.olrapi.document-map+json`) and copy that occurrence's key verbatim; don't try to type or reconstruct the marker yourself.
         
-        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
+        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. A `PUT` replace on a heading that has child sections (or on the document root) is rejected with `409` unless you send `Allow-Subtree-Replacement: true` — a content-scope write covers the whole subtree, and the guard keeps an accidental replace from deleting every child section. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
         
         On `PUT` and `POST`, the `Content-Type` of your request body selects how the payload is interpreted, and not every target accepts both:
         
@@ -1461,7 +1487,7 @@ paths:
         
         If a document has a duplicate sibling heading (the same text repeated under the same parent) or a duplicate block reference ID, only the first occurrence is addressable by its plain text/id. Each later occurrence gets its own address with a non-printable marker suffix appended by the server — fetch the document map (`Accept: application/vnd.olrapi.document-map+json`) and copy that occurrence's key verbatim; don't try to type or reconstruct the marker yourself.
         
-        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
+        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. A `PUT` replace on a heading that has child sections (or on the document root) is rejected with `409` unless you send `Allow-Subtree-Replacement: true` — a content-scope write covers the whole subtree, and the guard keeps an accidental replace from deleting every child section. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
         
         On `PUT` and `POST`, the `Content-Type` of your request body selects how the payload is interpreted, and not every target accepts both:
         
@@ -2828,7 +2854,7 @@ paths:
         
         If a document has a duplicate sibling heading (the same text repeated under the same parent) or a duplicate block reference ID, only the first occurrence is addressable by its plain text/id. Each later occurrence gets its own address with a non-printable marker suffix appended by the server — fetch the document map (`Accept: application/vnd.olrapi.document-map+json`) and copy that occurrence's key verbatim; don't try to type or reconstruct the marker yourself.
         
-        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
+        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. A `PUT` replace on a heading that has child sections (or on the document root) is rejected with `409` unless you send `Allow-Subtree-Replacement: true` — a content-scope write covers the whole subtree, and the guard keeps an accidental replace from deleting every child section. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
         
         On `PUT` and `POST`, the `Content-Type` of your request body selects how the payload is interpreted, and not every target accepts both:
         
@@ -3049,7 +3075,7 @@ paths:
         
         - **operation** — `replace`, `prepend`, `append`, or `delete`.
         - **scope** (optional, default `content`):
-          - `content` — the node's body. For a heading, that's its whole subtree *below* the heading line.
+          - `content` — the node's body. For a heading, that's its whole subtree *below* the heading line. Because of that, a `replace`/`delete` on a heading with child sections (or on the document root) is rejected with `409` unless you pass `allowSubtreeReplacement: true` — see [The subtree-replacement guard](#the-subtree-replacement-guard).
           - `marker` — the label only: a heading line, a block `^id`, or a frontmatter key. `replace` renames it.
           - `markerAndContent` — the marker *and* the body together: for a heading, its heading line plus everything beneath it. Unlike `content`, the heading line is inside the edited span, so a `replace` here rewrites the heading itself. `prepend`/`append` insert a *sibling* before/after it.
           - `parent` — a heading's place in the tree. Valid only with `replace`, and carries a `destination` (a **move**).
@@ -3133,6 +3159,29 @@ paths:
         `prepend` and `replace` work the same way, with different results. Because `target` is an array, a heading whose text contains `::` needs no escaping.
         
         > **Note:** the heading line itself is not part of the `content` scope. When you `replace` a heading's content, supply only the body — do not include the heading line, or it will be duplicated. To rename the heading, see below.
+        
+        ## The subtree-replacement guard
+        
+        Because `content` scope covers a heading's whole subtree, a `replace` or `delete` aimed at a heading that *has* child headings would silently remove every one of them — easy to do by accident when you only meant to rewrite the introduction. The API therefore rejects such an operation with `409 SubtreeReplacementRequiresOptIn` (`errorCode` `40930`) unless you explicitly opt in:
+        
+        ```json
+        {
+          "targetType": "heading",
+          "target": ["Parent"],
+          "operation": "replace",
+          "scope": "content",
+          "content": "Updated introduction.",
+          "allowSubtreeReplacement": true
+        }
+        ```
+        
+        The 409 response names the affected child headings, and the file is left untouched. The guard applies to `replace` and `delete`, on any heading with descendants and on the document root (`"target": null`). There are two ways around it, depending on intent:
+        
+        - **Edit only the direct prose** — add `within` to address a single body block; the child sections are untouched:
+          `{ "targetType": "heading", "target": ["Parent"], "within": 0, "operation": "replace", "content": "Updated introduction." }`
+        - **Replace the whole subtree on purpose** — pass `"allowSubtreeReplacement": true`, or use `scope: "markerAndContent"`, which names the whole subtree explicitly and is never blocked.
+        
+        `append`/`prepend`, `within` edits, and leaf headings are never blocked.
         
         ## Renaming a heading
         
@@ -3270,7 +3319,7 @@ paths:
         - **URL path elements**, exactly as GET/PUT/POST use them: `PATCH /vault/note.md/heading/A/B`. No version header needed.
         - **`Target-Type` / `Target` headers**, together with an explicit `Markdown-Patch-Version: 2`. The `Target` encoding is type-dependent, mirroring the instruction's `target` field: a heading Target is **JSON, percent-encoded** — `["A","B"]` sent as `%5B%22A%22%2C%22B%22%5D`, or `null` for the document root — while block and frontmatter Targets are the plain id/key (percent-encoded if non-ASCII). Because `Target` headers on a PATCH are ambiguous with the deprecated 1.x format, omitting the version header fails loudly with `400 PatchHeaderTargetingRequiresExplicitVersion` rather than guessing.
         
-        The remaining fields map to headers: `Operation` (required), `Target-Scope` (all four scopes, including `parent`), `Within` (the instruction's `within` index as a plain integer, e.g. `-1` — splice into one of the section's body blocks instead of adding a new one), `Create-Target-If-Missing`, `Reject-If-Content-Preexists`, `If-Match` (a precondition on the file, as on every write: the document-map `version` token, bare or ETag-quoted), and `Destination` (a move's destination object as percent-encoded JSON). The 1.x-only `Target-Delimiter` and `Trim-Target-Whitespace` headers are rejected.
+        The remaining fields map to headers: `Operation` (required), `Target-Scope` (all four scopes, including `parent`), `Within` (the instruction's `within` index as a plain integer, e.g. `-1` — splice into one of the section's body blocks instead of adding a new one), `Create-Target-If-Missing`, `Reject-If-Content-Preexists`, `Allow-Subtree-Replacement` (the subtree-replacement guard's opt-in, `true` to allow a content-scope `replace`/`delete` to remove descendant headings — see [The subtree-replacement guard](#the-subtree-replacement-guard)), `If-Match` (a precondition on the file, as on every write: the document-map `version` token, bare or ETag-quoted), and `Destination` (a move's destination object as percent-encoded JSON). The 1.x-only `Target-Delimiter` and `Trim-Target-Whitespace` headers are rejected.
         
         The body is the payload carrier, chosen by its content type:
         
@@ -3672,7 +3721,7 @@ paths:
         
         If a document has a duplicate sibling heading (the same text repeated under the same parent) or a duplicate block reference ID, only the first occurrence is addressable by its plain text/id. Each later occurrence gets its own address with a non-printable marker suffix appended by the server — fetch the document map (`Accept: application/vnd.olrapi.document-map+json`) and copy that occurrence's key verbatim; don't try to type or reconstruct the marker yourself.
         
-        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
+        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. A `PUT` replace on a heading that has child sections (or on the document root) is rejected with `409` unless you send `Allow-Subtree-Replacement: true` — a content-scope write covers the whole subtree, and the guard keeps an accidental replace from deleting every child section. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
         
         On `PUT` and `POST`, the `Content-Type` of your request body selects how the payload is interpreted, and not every target accepts both:
         
@@ -3881,7 +3930,7 @@ paths:
         
         If a document has a duplicate sibling heading (the same text repeated under the same parent) or a duplicate block reference ID, only the first occurrence is addressable by its plain text/id. Each later occurrence gets its own address with a non-printable marker suffix appended by the server — fetch the document map (`Accept: application/vnd.olrapi.document-map+json`) and copy that occurrence's key verbatim; don't try to type or reconstruct the marker yourself.
         
-        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
+        `GET` returns just the addressed section. By default that is the target's `content` scope; add a `Target-Scope` header to read the `marker` (the label — a heading's raw text, a block's bare id, a frontmatter key) or `markerAndContent` (the whole node, in exactly the shape a PATCH `replace` at that scope consumes — a heading subtree comes back with its own line as `# Title`, levels relative to its parent, so a read-modify-write never counts `#`s). `PUT` replaces the section and `POST` appends to it, with heading levels normalized and separator whitespace managed for you. A `PUT` replace on a heading that has child sections (or on the document root) is rejected with `409` unless you send `Allow-Subtree-Replacement: true` — a content-scope write covers the whole subtree, and the guard keeps an accidental replace from deleting every child section. `PATCH` also accepts a URL target — its raw-content mode — with the operation and other instruction fields in headers (`Operation`, `Target-Scope`, …) and the raw payload as the body. For the full instruction algebra (renames, moves, deletes, typed frontmatter values), see the PATCH documentation.
         
         On `PUT` and `POST`, the `Content-Type` of your request body selects how the payload is interpreted, and not every target accepts both:
         

@@ -1,6 +1,7 @@
-// Generate the OpenAPI `PatchInstruction` component from markdown-patch-2's
-// published Zod schema, so the REST docs, the MCP tool input, and the engine's
-// own validation are all one definition.
+// Generate the OpenAPI `PatchInstruction` component from the plugin-extended
+// patch-instruction schema (the engine's published schema plus the
+// `allowSubtreeReplacement` opt-in), so the REST docs, the MCP tool input, and
+// the engine's own validation are all one definition.
 //
 // Run by `npm run build-docs` before jsonnet compiles openapi.yaml; the output
 // is imported by docs/src/openapi.jsonnet. Committed alongside openapi.yaml so
@@ -10,13 +11,13 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-import { InstructionInputObjectSchema } from "markdown-patch-2";
+import { GuardedInstructionInputObjectSchema } from "../src/instructionSchema.ts";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const outPath = join(here, "..", "docs", "src", "lib", "patchInstruction.schema.json");
 
-const schema = zodToJsonSchema(InstructionInputObjectSchema, {
+const schema = zodToJsonSchema(GuardedInstructionInputObjectSchema, {
   // Emit OpenAPI 3.0 dialect (nullable: true rather than a "null" type union).
   target: "openApi3",
   // Inline everything into one self-contained schema; no $ref/$defs to resolve.

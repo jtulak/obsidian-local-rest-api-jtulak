@@ -29,7 +29,6 @@ import {
   FrontmatterParseError as FrontmatterParseErrorV2,
   FrontmatterKeyCollisionError,
   ReservedDuplicateMarkerError,
-  InstructionInputSchema,
   readTarget,
   versionOf,
 } from "markdown-patch-2";
@@ -87,6 +86,7 @@ import {
   CommandNotFoundError,
   DestinationAlreadyExistsError,
   FileNotFoundError,
+  SubtreeReplacementRequiresOptInError,
   VaultOperations,
 } from "./vaultOperations";
 import {
@@ -97,6 +97,7 @@ import {
   vaultPathIsInConfigDir,
 } from "./vaultPath";
 import { McpHandler } from "./mcpHandler";
+import { GuardedInstructionInputSchema } from "./instructionSchema";
 import { MetadataCacheObserver, StateRegistry, clampStateReadTimeout } from "./serverState";
 import { VaultSubresourceRegistry } from "./vaultSubresources";
 import {
@@ -1639,7 +1640,7 @@ export default class RequestHandler {
     // JSON instruction body does not have. Fields that reached here from
     // headers (raw-content mode) were already validated by the caller, which
     // owns the header-flavored wording for them.
-    const parsed = InstructionInputSchema.safeParse(candidate);
+    const parsed = GuardedInstructionInputSchema.safeParse(candidate);
     if (!parsed.success) {
       this.returnCannedResponse(res, {
         errorCode: ErrorCode.InvalidPatchInstruction,
@@ -1757,6 +1758,9 @@ export default class RequestHandler {
     if (req.get("Reject-If-Content-Preexists") === "true") {
       candidate.rejectIfContentPreexists = true;
     }
+    if (req.get("Allow-Subtree-Replacement") === "true") {
+      candidate.allowSubtreeReplacement = true;
+    }
 
     // A bodiless request still reaches the parsers, which leave `{}` (or an
     // empty string/Buffer) behind — so emptiness is judged from the request
@@ -1841,6 +1845,11 @@ export default class RequestHandler {
         e instanceof FrontmatterKeyCollisionError
       ) {
         this.returnCannedResponse(res, { statusCode: 409, message: e.message });
+      } else if (e instanceof SubtreeReplacementRequiresOptInError) {
+        this.returnCannedResponse(res, {
+          errorCode: ErrorCode.SubtreeReplacementRequiresOptIn,
+          message: e.message,
+        });
       } else if (
         e instanceof InvalidCellError ||
         e instanceof InvalidInstructionError ||
@@ -2009,6 +2018,8 @@ export default class RequestHandler {
     // `text/markdown` body there is the plain string to store, not markdown to
     // splice, so it uses `value` regardless of the body's runtime type.
     const isStructuredBody = typeof req.body !== "string";
+    const allowSubtreeReplacement =
+      req.get("Allow-Subtree-Replacement") === "true";
     const instruction = (
       targetType === "frontmatter"
         ? {
@@ -2032,6 +2043,7 @@ export default class RequestHandler {
               value: req.body as unknown,
               createTargetIfMissing,
               rejectIfContentPreexists,
+              ...(allowSubtreeReplacement ? { allowSubtreeReplacement } : {}),
             }
           : {
               targetType,
@@ -2044,6 +2056,7 @@ export default class RequestHandler {
               content: req.body as string,
               createTargetIfMissing,
               rejectIfContentPreexists,
+              ...(allowSubtreeReplacement ? { allowSubtreeReplacement } : {}),
             }
     ) as InstructionInput;
 

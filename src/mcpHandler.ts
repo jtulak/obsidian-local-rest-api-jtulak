@@ -24,7 +24,7 @@ import { dedent } from "ts-dedent";
 
 import { VaultOperations } from "./vaultOperations";
 import type { InstructionInput, ReadTarget } from "markdown-patch-2";
-import { InstructionInputObjectSchema, versionOf } from "markdown-patch-2";
+import { versionOf } from "markdown-patch-2";
 import { parseEntityTagCondition, WritePreconditions } from "./conditionalRequests";
 import openapiYaml from "../docs/openapi.yaml";
 import { OpenApiSpec } from "./openApiSpec";
@@ -61,6 +61,7 @@ import {
   ModelReadableImageTypes,
   isCanvasImageScalingAvailable,
 } from "./imageScaling";
+import { GuardedInstructionInputObjectSchema } from "./instructionSchema";
 
 const SERVER_INFO = { name: "obsidian-local-rest-api", version: "1.0.0" };
 
@@ -1493,15 +1494,18 @@ export class McpHandler {
         Heading levels inside a 'content' string are relative to the target (a leading '#' becomes a direct child), so you never count '#'s. To discover valid heading paths and block IDs first, call vault_get_document_map.
 
         To continue an existing block instead of starting a new one, add 'within' (heading targets only): an index picking one of the section's top-level body blocks (0-based, negative from the end; isolated '^id' lines are not counted). 'content'-scope edits then splice literally into that block — append with '\\n- item' extends a list — and 'markerAndContent' prepend/append insert a new block beside it. Read the file first to count blocks, and pair with 'ifMatch'.
+
+        Safety guard: on a heading (or the document root) that has descendant headings, a content-scope replace/delete would remove the whole subtree. That is rejected unless you pass allowSubtreeReplacement: true to make the destructive scope explicit; for introduction-only edits prefer 'within' to address a single body block.
       `,
       {
         path: z.string().describe(VAULT_PATH_DESCRIPTION),
         // The instruction fields (targetType, target, operation, scope,
-        // content, value, destination, ifMatch, and the two flags) come
-        // straight from markdown-patch-2's published schema, so the tool input,
-        // the engine's validation, and the OpenAPI `PatchInstruction` component
-        // are all one definition and cannot drift.
-        ...InstructionInputObjectSchema.shape,
+        // content, value, destination, ifMatch, the two flags, and the
+        // allowSubtreeReplacement opt-in) come from markdown-patch-2's
+        // published schema extended with the subtree-replacement guard, so the
+        // tool input, the engine's validation, and the OpenAPI `PatchInstruction`
+        // component are all one definition and cannot drift.
+        ...GuardedInstructionInputObjectSchema.shape,
       },
       { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       async ({
@@ -1517,6 +1521,7 @@ export class McpHandler {
         ifMatch,
         createTargetIfMissing,
         rejectIfContentPreexists,
+        allowSubtreeReplacement,
       }: {
         path: string;
         targetType: "heading" | "block" | "frontmatter";
@@ -1530,6 +1535,7 @@ export class McpHandler {
         ifMatch?: string;
         createTargetIfMissing?: boolean;
         rejectIfContentPreexists?: boolean;
+        allowSubtreeReplacement?: boolean;
       }) => {
         // Heading targets only: block/frontmatter targets are legitimately
         // strings and must never be JSON-parsed.
@@ -1558,6 +1564,9 @@ export class McpHandler {
           ...(ifMatch !== undefined ? { ifMatch } : {}),
           ...(createTargetIfMissing !== undefined ? { createTargetIfMissing } : {}),
           ...(rejectIfContentPreexists !== undefined ? { rejectIfContentPreexists } : {}),
+          ...(allowSubtreeReplacement !== undefined
+            ? { allowSubtreeReplacement }
+            : {}),
         };
         try {
           const result = await this.ops.patchFileSectionMdp2(

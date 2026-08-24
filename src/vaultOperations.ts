@@ -20,6 +20,7 @@ import {
   patch as patchV2,
   projectMap,
   buildModel,
+  headingTreePaths,
   readTarget,
   versionOf,
 } from "markdown-patch-2";
@@ -36,6 +37,29 @@ import WildcardRegexp from "glob-to-regexp";
 export class FileNotFoundError extends Error {}
 export class CommandNotFoundError extends Error {}
 export class DestinationAlreadyExistsError extends Error {}
+
+/**
+ * A content-scope `replace`/`delete` addressed a heading (or the document
+ * root) that has descendant headings, which the edit would silently remove.
+ * The caller must opt in with `allowSubtreeReplacement: true` (or address a
+ * single body block with `within`) to make the destructive scope explicit.
+ */
+export class SubtreeReplacementRequiresOptInError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SubtreeReplacementRequiresOptInError";
+  }
+}
+
+/**
+ * A patch instruction as {@link VaultOperations.patchFileSectionMdp2} accepts
+ * it: the engine's `InstructionInput` plus the plugin-level
+ * `allowSubtreeReplacement` opt-in. The engine strips the extra field when it
+ * validates, so handing it through is harmless; only the guard reads it.
+ */
+export type GuardedInstructionInput = InstructionInput & {
+  allowSubtreeReplacement?: boolean;
+};
 
 import {
   DocumentMapObject,
@@ -1033,7 +1057,7 @@ export class VaultOperations {
   // check, against the text it patches. Both must hold.
   async patchFileSectionMdp2(
     filePath: string,
-    instruction: InstructionInput,
+    instruction: GuardedInstructionInput,
     preconditions?: WritePreconditions,
   ): Promise<PatchResult> {
     this.assertContained(filePath);
@@ -1044,10 +1068,81 @@ export class VaultOperations {
         throw new FileNotFoundError(`File not found: ${filePath}`);
       }
       const fileContents = await this.app.vault.read(file);
+
+      this.assertSubtreeReplacementOptedIn(instruction, fileContents);
+
       const result = patchV2(fileContents, instruction);
       await this.app.vault.modify(file, result.document);
       return result;
     });
+  }
+
+  /**
+   * Reject a content-scope `replace`/`delete` on a heading (or the document
+   * root) that has descendant headings unless the caller opted in with
+   * `allowSubtreeReplacement: true`. The 2.0 engine's `content` scope covers
+   * the whole subtree below the heading line — documented, but easy for an MCP
+   * or REST client to mistake for only the direct prose, so a "replace the
+   * introduction" edit can silently delete every child section. A server-side
+   * guard protects every client rather than relying on each agent's prompt.
+   *
+   * Not guarded: leaf headings (no descendants), `within` instructions (they
+   * address a single body block), `marker`/`markerAndContent`/`parent` scopes,
+   * and `prepend`/`append` (which insert without removing descendants). When
+   * the target does not resolve, the guard stays quiet and lets the engine
+   * report the missing target.
+   */
+  private assertSubtreeReplacementOptedIn(
+    instruction: GuardedInstructionInput,
+    fileContents: string,
+  ): void {
+    const scope = instruction.scope ?? "content";
+    if (
+      instruction.targetType !== "heading" ||
+      (instruction.operation !== "replace" &&
+        instruction.operation !== "delete") ||
+      scope !== "content" ||
+      "within" in instruction ||
+      instruction.allowSubtreeReplacement === true ||
+      typeof instruction.target === "string"
+    ) {
+      return;
+    }
+
+    const target = instruction.target;
+    const isRoot = target === null || target.length === 0;
+    const paths = headingTreePaths(projectMap(buildModel(fileContents)).headings);
+
+    // Guard only a real target; a missing one is the engine's TargetNotFoundError.
+    const targetExists = isRoot
+      ? paths.length > 0
+      : paths.some(
+          (p) =>
+            p.length === target.length &&
+            p.every((segment, i) => segment === target[i]),
+        );
+    if (!targetExists) return;
+
+    const descendants = isRoot
+      ? paths
+      : paths.filter(
+          (p) =>
+            p.length > target.length &&
+            p
+              .slice(0, target.length)
+              .every((segment, i) => segment === target[i]),
+        );
+    if (descendants.length === 0) return;
+
+    const affected = isRoot
+      ? descendants.map((p) => p[0]).join(", ")
+      : descendants.map((p) => p[target.length]).join(", ");
+    const subject = isRoot
+      ? "the document root"
+      : `'${target.join(" / ")}'`;
+    throw new SubtreeReplacementRequiresOptInError(
+      `A content-scope ${instruction.operation} on ${subject} would remove ${descendants.length} descendant heading(s): ${affected}. The 'content' scope covers the whole subtree below the heading line. Pass allowSubtreeReplacement: true to include the subtree, or use 'within' to address a single body block.`,
+    );
   }
 
   async simpleSearch(

@@ -33,6 +33,7 @@ export enum ErrorCode {
   EventSubscriptionNotFound = 40461,
   RequestMethodValidOnlyForFiles = 40510,
   DestinationAlreadyExists = 40920,
+  SubtreeReplacementRequiresOptIn = 40930,
   PreconditionFailed = 41200,
   ConflictingTargetSpecification = 42200,
   TooManyAuthenticationFailures = 42901,

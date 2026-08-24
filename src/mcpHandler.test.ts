@@ -1851,6 +1851,45 @@ describe("McpHandler", () => {
     });
   });
 
+  test("vault_patch forwards allowSubtreeReplacement into the instruction", async () => {
+    const cb = getToolCallback("vault_patch");
+    await cb({
+      path: "out.md",
+      targetType: "heading",
+      target: ["Overview"],
+      operation: "replace",
+      scope: "content",
+      content: "Updated intro.",
+      allowSubtreeReplacement: true,
+    });
+    expect(ops.patchFileSectionMdp2).toHaveBeenCalledWith("out.md", {
+      targetType: "heading",
+      target: ["Overview"],
+      operation: "replace",
+      scope: "content",
+      content: "Updated intro.",
+      allowSubtreeReplacement: true,
+    });
+  });
+
+  test("vault_patch surfaces the subtree-replacement guard error to the client", async () => {
+    ops.patchFileSectionMdp2.mockRejectedValueOnce(
+      new Error(
+        "heading 'Parent' has descendant headings ... allowSubtreeReplacement: true",
+      ),
+    );
+    const cb = getToolCallback("vault_patch");
+    await expect(
+      cb({
+        path: "out.md",
+        targetType: "heading",
+        target: ["Parent"],
+        operation: "replace",
+        content: "new",
+      }),
+    ).rejects.toThrow(/allowSubtreeReplacement/);
+  });
+
   test("vault_patch reports OK on success", async () => {
     const cb = getToolCallback("vault_patch");
     const result = await cb({

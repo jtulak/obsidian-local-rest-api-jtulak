@@ -1163,6 +1163,69 @@ describe("vault_patch tool", () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("out of range");
   });
+
+  // Destructive subtree-replacement guard (#333): content scope on a heading
+  // covers its whole subtree, so a replace that only meant to touch the direct
+  // prose would silently delete every child section. Alpha has a child
+  // (Subsection), so it is guarded.
+  test("rejects a content-scope replace on a heading with descendants", async () => {
+    const result = await client.callTool({
+      name: "vault_patch",
+      arguments: {
+        path: TEST_PATH,
+        targetType: "heading",
+        target: [HEADING_ALPHA],
+        operation: "replace",
+        content: "mcp-guard-replace\n",
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain(HEADING_SUB);
+    const body = jsonOf<any>(
+      await client.callTool({ name: "vault_read", arguments: { path: TEST_PATH } })
+    );
+    expect(body.content).toContain(TERM_SUB);
+  });
+
+  test("allowSubtreeReplacement: true opts in and removes the descendants", async () => {
+    const result = await client.callTool({
+      name: "vault_patch",
+      arguments: {
+        path: TEST_PATH,
+        targetType: "heading",
+        target: [HEADING_ALPHA],
+        operation: "replace",
+        content: "mcp-guard-replace\n",
+        allowSubtreeReplacement: true,
+      },
+    });
+    expect(result.isError).toBeFalsy();
+    const body = jsonOf<any>(
+      await client.callTool({ name: "vault_read", arguments: { path: TEST_PATH } })
+    );
+    expect(body.content).toContain("mcp-guard-replace");
+    expect(body.content).not.toContain(TERM_SUB);
+  });
+
+  test("within addresses a single body block and bypasses the guard", async () => {
+    const result = await client.callTool({
+      name: "vault_patch",
+      arguments: {
+        path: TEST_PATH,
+        targetType: "heading",
+        target: [HEADING_ALPHA],
+        within: 0,
+        operation: "replace",
+        content: "mcp-guard-within\n",
+      },
+    });
+    expect(result.isError).toBeFalsy();
+    const body = jsonOf<any>(
+      await client.callTool({ name: "vault_read", arguments: { path: TEST_PATH } })
+    );
+    expect(body.content).toContain("mcp-guard-within");
+    expect(body.content).toContain(TERM_SUB);
+  });
 });
 
 // ---------------------------------------------------------------------------

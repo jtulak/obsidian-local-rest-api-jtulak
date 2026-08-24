@@ -147,6 +147,10 @@
       "type": "boolean",
       "default": false,
       "description": "Fail a `prepend`/`append` when the string content already appears in the target span (makes those operations idempotent on retry)."
+    },
+    "allowSubtreeReplacement": {
+      "type": "boolean",
+      "description": "Opt in to a content-scope replace/delete on a heading (or the document root) that has descendant headings. Without it such an operation is rejected with 409, because the whole subtree would be removed. Use 'within' to address a single body block instead."
     }
   },
   "required": [

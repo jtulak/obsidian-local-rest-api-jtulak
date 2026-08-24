@@ -103,6 +103,8 @@ export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {
     "Access to the Obsidian configuration directory is not allowed. Enable 'Allow access to the configuration directory' under Settings → Local REST API → Advanced settings to permit it.",
   [ErrorCode.DestinationAlreadyExists]:
     "Destination file already exists.",
+  [ErrorCode.SubtreeReplacementRequiresOptIn]:
+    "A content-scope replace/delete would remove the whole subtree: the heading (or document root) has descendant headings. Pass allowSubtreeReplacement: true to include the subtree, or use 'within' to address a single body block.",
   [ErrorCode.FileOperationFailed]:
     "File operation failed. Check the error message for details.",
   [ErrorCode.EventNameRequired]:

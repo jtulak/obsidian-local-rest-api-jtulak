@@ -11,6 +11,9 @@ import {
   TERM_BETA,
   TERM_DELTA,
   TERM_SUB,
+  TERM_ALPHA,
+  HEADING_ALPHA,
+  HEADING_SUB,
   FM_TITLE,
   FM_TAGS,
 } from "./fixtures";
@@ -123,6 +126,88 @@ describe("PATCH 2.0 — heading content", () => {
     const text = await res.text();
     expect(text).toContain("# Renamed");
     expect(text).not.toContain("# Delta");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Destructive subtree-replacement guard (#333)
+//
+// `content` scope on a heading covers its whole subtree, so a replace/delete
+// that only meant to touch the direct prose would silently remove every child
+// section. The server rejects those unless the request opts in with
+// `allowSubtreeReplacement: true`; `within` addresses a single body block and
+// is never blocked.
+// ---------------------------------------------------------------------------
+
+describe("PATCH 2.0 — destructive subtree-replacement guard", () => {
+  // Alpha has a child section (Subsection), so it is guarded; Subsection and
+  // Delta are leaves.
+  test("a content-scope replace on a heading with descendants is 409 and leaves the document unchanged", async () => {
+    const res = await patchV2({
+      targetType: "heading",
+      target: [HEADING_ALPHA],
+      operation: "replace",
+      scope: "content",
+      content: "new intro",
+    });
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.errorCode).toBe(40930);
+    expect(body.message).toContain(HEADING_SUB);
+    const after = await authedFetch(`/vault/${TEST_PATH}`);
+    expect(await after.text()).toContain(TERM_SUB);
+  });
+
+  test("a content-scope delete on a heading with descendants is 409", async () => {
+    const res = await patchV2({
+      targetType: "heading",
+      target: [HEADING_ALPHA],
+      operation: "delete",
+    });
+    expect(res.status).toBe(409);
+    expect((await res.json()).errorCode).toBe(40930);
+  });
+
+  test("allowSubtreeReplacement: true opts in and removes the descendants", async () => {
+    const res = await patchV2({
+      targetType: "heading",
+      target: [HEADING_ALPHA],
+      operation: "replace",
+      scope: "content",
+      content: "new intro",
+      allowSubtreeReplacement: true,
+    });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain("new intro");
+    expect(text).not.toContain(TERM_SUB);
+    expect(text).not.toContain(TERM_ALPHA);
+  });
+
+  test("within addresses a single body block and bypasses the guard", async () => {
+    const res = await patchV2({
+      targetType: "heading",
+      target: [HEADING_ALPHA],
+      within: 0,
+      operation: "replace",
+      content: "new intro",
+    });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain("new intro");
+    expect(text).toContain(TERM_SUB);
+  });
+
+  test("leaf headings are not guarded", async () => {
+    const res = await patchV2({
+      targetType: "heading",
+      target: ["Delta"],
+      operation: "replace",
+      scope: "content",
+      content: "v2-leaf-replace",
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("v2-leaf-replace");
   });
 });
 

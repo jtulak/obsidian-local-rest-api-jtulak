@@ -187,6 +187,43 @@ describe("PATCH raw-content mode — URL-segment targeting", () => {
     expect(body.errorCode).toBe(40023);
   });
 
+  test("a destructive replace via URL segments is 409 (40930)", async () => {
+    // Alpha has a child section (Subsection), so content-scope replace is guarded.
+    const res = await authedFetch(
+      `/vault/${TEST_PATH}/heading/${HEADING_ALPHA}`,
+      {
+        method: "PATCH",
+        headers: { Operation: "replace", "Content-Type": "text/markdown" },
+        body: "raw-replace\n",
+      },
+    );
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { errorCode: number; message: string };
+    expect(body.errorCode).toBe(40930);
+    expect(body.message).toContain(HEADING_SUB);
+    const after = await authedFetch(`/vault/${TEST_PATH}`);
+    expect(await after.text()).toContain(TERM_SUB);
+  });
+
+  test("the Allow-Subtree-Replacement header opts a destructive replace in", async () => {
+    const res = await authedFetch(
+      `/vault/${TEST_PATH}/heading/${HEADING_ALPHA}`,
+      {
+        method: "PATCH",
+        headers: {
+          Operation: "replace",
+          "Allow-Subtree-Replacement": "true",
+          "Content-Type": "text/markdown",
+        },
+        body: "raw-replace\n",
+      },
+    );
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain("raw-replace");
+    expect(text).not.toContain(TERM_SUB);
+  });
+
   test("a Destination header moves a heading with an empty body", async () => {
     const res = await authedFetch(
       `/vault/${TEST_PATH}/heading/${HEADING_ALPHA}/${HEADING_SUB}`,

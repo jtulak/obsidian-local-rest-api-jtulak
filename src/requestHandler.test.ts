@@ -2454,6 +2454,101 @@ describe("requestHandler", () => {
       expect(res.status).toBe(400);
       expect(res.body.errorCode).toBe(40056);
     });
+
+    // Guard (#333): `content` scope on a heading covers its whole subtree, so a
+    // replace/delete that only meant to touch the direct prose silently removes
+    // every child section. These requests hit the real engine through the guard
+    // in patchFileSectionMdp2.
+    describe("destructive subtree-replacement guard", () => {
+      // DOC has "## B" nested under "# A", so A has a descendant heading.
+      const NESTED = DOC;
+
+      test("a content-scope replace on a heading with descendants is 409 (40930) and leaves the file untouched", async () => {
+        app.vault._read = NESTED;
+        const res = await patchV2({
+          targetType: "heading",
+          target: ["A"],
+          operation: "replace",
+          scope: "content",
+          content: "new intro",
+        });
+        expect(res.status).toBe(409);
+        expect(res.body.errorCode).toBe(40930);
+        expect(res.body.message).toContain("B");
+        expect(res.body.message).toContain("allowSubtreeReplacement");
+        expect(app.vault.adapter._write).toBeUndefined();
+      });
+
+      test("a content-scope delete on a heading with descendants is 409 (40930)", async () => {
+        app.vault._read = NESTED;
+        const res = await patchV2({
+          targetType: "heading",
+          target: ["A"],
+          operation: "delete",
+        });
+        expect(res.status).toBe(409);
+        expect(res.body.errorCode).toBe(40930);
+        expect(app.vault.adapter._write).toBeUndefined();
+      });
+
+      test("a content-scope replace on the document root with descendants is 409 (40930)", async () => {
+        app.vault._read = NESTED;
+        const res = await patchV2({
+          targetType: "heading",
+          target: null,
+          operation: "replace",
+          content: "replacement",
+        });
+        expect(res.status).toBe(409);
+        expect(res.body.errorCode).toBe(40930);
+        expect(res.body.message).toContain("document root");
+        expect(app.vault.adapter._write).toBeUndefined();
+      });
+
+      test("allowSubtreeReplacement: true opts in and removes the descendants", async () => {
+        app.vault._read = NESTED;
+        const res = await patchV2({
+          targetType: "heading",
+          target: ["A"],
+          operation: "replace",
+          scope: "content",
+          content: "new intro",
+          allowSubtreeReplacement: true,
+        });
+        expect(res.status).toBe(200);
+        expect(res.text).toContain("new intro");
+        expect(res.text).not.toContain("## B");
+        // The sibling section C is untouched.
+        expect(res.text).toContain("# C");
+      });
+
+      test("within addresses a single body block and bypasses the guard", async () => {
+        app.vault._read = NESTED;
+        const res = await patchV2({
+          targetType: "heading",
+          target: ["A"],
+          within: 0,
+          operation: "replace",
+          content: "new intro",
+        });
+        expect(res.status).toBe(200);
+        expect(res.text).toContain("new intro");
+        expect(res.text).toContain("## B");
+      });
+
+      test("a leaf heading is not guarded", async () => {
+        app.vault._read = NESTED;
+        const res = await patchV2({
+          targetType: "heading",
+          target: ["C"],
+          operation: "replace",
+          scope: "content",
+          content: "new c",
+        });
+        expect(res.status).toBe(200);
+        expect(res.text).toContain("new c");
+      });
+    });
   });
 
   describe("vaultPatch — raw-content mode", () => {
@@ -2564,6 +2659,32 @@ describe("requestHandler", () => {
           .send("x");
         expect(res.status).toBe(400);
         expect(res.body.errorCode).toBe(40082);
+      });
+
+      test("a destructive replace via URL segments is 409 (40930)", async () => {
+        // Heading1 has a child (SubHeading), so content-scope replace is guarded.
+        const res = await request(server)
+          .patch("/vault/somefile.md/heading/Heading1")
+          .set("Authorization", `Bearer ${API_KEY}`)
+          .set("Operation", "replace")
+          .set("Content-Type", "text/markdown")
+          .send("Replacement\n");
+        expect(res.status).toBe(409);
+        expect(res.body.errorCode).toBe(40930);
+        expect(res.body.message).toContain("SubHeading");
+      });
+
+      test("the Allow-Subtree-Replacement header opts a destructive replace in", async () => {
+        const res = await request(server)
+          .patch("/vault/somefile.md/heading/Heading1")
+          .set("Authorization", `Bearer ${API_KEY}`)
+          .set("Operation", "replace")
+          .set("Allow-Subtree-Replacement", "true")
+          .set("Content-Type", "text/markdown")
+          .send("Replacement\n");
+        expect(res.status).toBe(200);
+        expect(res.text).toContain("Replacement");
+        expect(res.text).not.toContain("SubHeading");
       });
     });
 
@@ -3917,6 +4038,27 @@ describe("requestHandler", () => {
 
         expect(result.text).toContain("Replaced content");
         expect(result.text).not.toContain("Content under heading2");
+      });
+
+      test("a destructive path-targeted PUT is 409 (40930) unless the opt-in header is set", async () => {
+        // Heading1 has a child (SubHeading), so a content-scope replace is guarded.
+        const rejected = await request(server)
+          .put("/vault/somefile.md/heading/Heading1")
+          .set("Authorization", `Bearer ${API_KEY}`)
+          .set("Content-Type", "text/markdown")
+          .send("Replacement\n");
+        expect(rejected.status).toBe(409);
+        expect(rejected.body.errorCode).toBe(40930);
+
+        const optedIn = await request(server)
+          .put("/vault/somefile.md/heading/Heading1")
+          .set("Authorization", `Bearer ${API_KEY}`)
+          .set("Allow-Subtree-Replacement", "true")
+          .set("Content-Type", "text/markdown")
+          .send("Replacement\n")
+          .expect(200);
+        expect(optedIn.text).toContain("Replacement");
+        expect(optedIn.text).not.toContain("SubHeading");
       });
 
       test("URL target + Target-Type header returns 422", async () => {
